@@ -182,7 +182,6 @@ In continuous mains-powered seismographs, `LTA` averages 30–60 s of quiet back
 | **Crest Factor ($CF$)** | $\text{PGA}_{\text{vec}} / \text{RMS}_{\text{active}}$ | `<= 6.5` | Brief impulsive spikes with high peak-to-average ratio |
 | **Pseudo-Arias Intensity ($I_A$)** | $\frac{\pi}{2g}\sum a_{\text{vec}}^2 \Delta t$ (mm/s) | `>= 3.0 mm/s` | Low-energy transient rattles |
 | **Multi-Axis Participation** | Count of axes with peak $\ge \max(0.45\,\text{PGA}_{\min}, 5\text{ mg})$ | `>= 2 axes` | Single-axis mechanical tap / wire tug |
-| **Weather Context Flags** | Check recent `LPTIM1` (wind) & `LPTIM3` (rain) rates | Attached in packet | Lets gateway correlate storm gusts / heavy hail |
 
 ### 4.3 Cortex-M33 Compute & Memory Footprint (`STM32U575` @ 16 MHz MSIS Range 4)
 - **SRAM:** `1,200 × 3 × 4 B` (100 Hz buffer) + `512 × 4 B` (RFFT scratch) ≈ **~18 KB** (out of 786 KB!).
@@ -211,21 +210,9 @@ Verified across **10 realistic physical scenarios** and **500 Monte Carlo realiz
 
 ---
 
-## 6. MEMS Accelerometer Trade Study (V1 Baseline vs. V2 Upgrade Path)
+## 6. Future V2 Upgrade Note
 
-All values below are verified directly from the manufacturer datasheets in `hardware/datasheets/`:
-
-| Parameter | **LIS3DH** *(V1 Baseline)* | **LIS2DW12** *(Direct ST Upgrade)* | **ADXL362** *(ULP Benchmark)* | **ADXL355** *(V2 Seismic-Grade)* |
-|---|---|---|---|---|
-| **Datasheet** | ST `DocID17530 Rev 2` | ST `DS11811 Rev 9` | ADI `ADXL362` | ADI `ADXL354/355 Rev B` |
-| **ADC Resolution (±2 g)** | 12-bit HR (**1 mg/LSB**) *(FIFO: 10-bit / 4 mg)* | **14-bit** (**0.244 mg/LSB**) | 12-bit (**1 mg/LSB**) | **20-bit** (**3.9 µg/LSB**!) |
-| **Noise Density** | **220 µg/√Hz** | **90 µg/√Hz** (2.4× quieter) | 550 µg/√Hz (Norm) / **175 µg/√Hz** (ULN @ 3.3 V) | **22.5 µg/√Hz** (~10× quieter!) |
-| **RMS Noise (15 Hz BW)** | ~0.85 mg | ~0.35 mg | ~0.68 mg (ULN) | **~0.087 mg (87 µg!)** |
-| **Armed Sleep Current** | **11 µA** (@ 50 Hz Normal) / 6 µA (@ 25 Hz) | **3 µA** (@ 50 Hz LP) / 90 µA (HP) | **0.27 µA** (Wake-up) / 1.8 µA (100 Hz Norm) / 15 µA (ULN) | 21 µA (Standby) / **200 µA** (Meas) |
-| **FIFO Depth** | 32 triplets (10-bit) | 32 triplets (14-bit) | **512 samples** (~170 triplets, 12-bit!) | 96 samples (32 triplets, 20-bit) |
-| **Wake-Up Threshold Res.** | 16 mg/LSB (min 16 mg) | `FS/64` = **31.25 mg/LSB** @ ±2 g | **1 mg/LSB** (11-bit threshold!) | Activity threshold configurable (20-bit) |
-| **0g Offset Temp Drift** | ±0.5 mg/°C | ±0.2 mg/°C | ±0.5 mg/°C | **±0.15 mg/°C max** (hermetic pkg) |
-| **Verdict for TerraNode** | **Ideal V1 choice** (already owned, profiled, proven interrupts, MMI IV–VII) | Great low-cost PCB drop-in alternative (lower noise, 50 nA PD) | Best wake-threshold granularity (1 mg/LSB + huge FIFO) | **V2 Dual-Sensor Architecture:** Keep `LIS3DH`/`ADXL362` for 10 µA wake → power up `ADXL355` (or run continuous on solar V2) to capture MMI II–III micro-earthquakes! |
+For V1, **LIS3DH** is the locked sensor (already owned, profiled, proven interrupts, reliably covers felt earthquakes from MMI IV upward). If V2 ever targets unfelt micro-earthquakes (MMI II–III, `< 10 mg`), the clean upgrade path on the same `SPI3` bus is **LIS2DW12** (90 µg/√Hz, 14-bit) or **ADXL355** (22.5 µg/√Hz, 20-bit, seismic-grade).
 
 ---
 
