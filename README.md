@@ -1,584 +1,208 @@
 # TerraNode-ULP
 
-**Ultra-Low-Power Environmental & Event Monitoring Node**
+**Ultra-Low-Power Environmental & Seismic Event Monitoring Node**
 
-TerraNode-ULP is an embedded outdoor monitoring platform built around a low-power MCU, LoRa telemetry, environmental sensing and event-driven firmware.
+TerraNode-ULP is an embedded outdoor monitoring platform built around an ultra-low-power **STM32U575 (Arm® Cortex®-M33)** microcontroller, **Semtech SX1262** 868 MHz LoRa telemetry, isolated environmental sensing, and interrupt-driven seismic event detection.
 
-The V1 design is intentionally focused on a small number of useful measurements rather than maximizing the sensor count. The project is being developed as a complete engineering system: requirements, component selection, prototype measurements, firmware, custom PCB, mechanical integration and field validation.
+The V1 design is intentionally focused on a disciplined, validated sensor set rather than maximizing component count. The project is developed as a complete engineering system: requirements, datasheet verification, bench power profiling (PPK2), modular STM32 firmware, custom PCB, mechanical integration, and field validation.
 
 > **Design principle:** measured behaviour and documented test results take priority over theoretical or marketing claims.
+
+---
+
+## Documentation Map (Phase 1 Engineering Package)
+
+- **System Architecture & Pinout:** [`hardware/architecture/system_architecture.md`](hardware/architecture/system_architecture.md)
+- **Seismic Detection Deep Dive:** [`docs/seismic_architecture.md`](docs/seismic_architecture.md)
+- **Architecture Decision Records (ADRs):** [`docs/design_decisions.md`](docs/design_decisions.md)
+- **Official Datasheets & Silicon Errata Index:** [`hardware/datasheets/DATASHEET_INDEX.md`](hardware/datasheets/DATASHEET_INDEX.md)
+- **Development Log:** [`docs/development_log.md`](docs/development_log.md)
+- **Seismic Detection Simulator (500-Trial Benchmark):** [`tests/seismic_sim/seismic_detector_sim.py`](tests/seismic_sim/seismic_detector_sim.py)
+
+---
 
 ## V1 Objective
 
 The first TerraNode version is a battery-powered outdoor field node with a design target of long autonomous operation.
 
-The current design target is approximately **12–18 months of operation from a ~6000–6500 mAh 1S2P 18650 battery pack**. This is a design target, not a validated runtime claim. The actual energy budget will be derived from measured sleep, sensor, processing and LoRa current profiles.
+The current design target is approximately **12–18 months of operation from a ~6000–6500 mAh 1S2P 18650 battery pack**. This is a design target, not a validated runtime claim. The actual energy budget will be derived from measured sleep, sensor, processing, and LoRa current profiles on the **Nordic Power Profiler Kit II (PPK2)**.
 
 V1 focuses on:
 
-- Temperature, relative humidity and atmospheric pressure
-- Low-power vibration/seismic event detection
-- Local optical smoke/particle event sensing
-- Wind speed
-- Wind direction
-- Rainfall
-- Battery voltage/current monitoring
-- LoRa 868 MHz telemetry
-- Event-driven wake-up and low-power operation
-- Outdoor mechanical integration
-- Measurement-based power and communication validation
+- Temperature, relative humidity, and atmospheric pressure (**BME280**, modular I²C for **SHTC3** comparison)
+- Ultra-low-power interrupt-driven vibration / seismic event detection (**LIS3DH** over SPI + `INT1`/`INT2` + **Cortex-M33 DSP**)
+- Long-range **LoRa 868 MHz** telemetry (**Semtech SX1262**, ETSI EN 300 220 compliant)
+- Hardware background pulse counting in Stop 2 (**`LPTIM1`** anemometer wind speed, **`LPTIM3`** tipping-bucket rain gauge)
+- Power-gated wind direction ADC and battery voltage monitoring
+- Optional gated optical smoke/particle module (**GP2Y1010AU0F**, isolated 5 V pulse rail)
+- Outdoor mechanical integration (rigid seismic baseplate + decoupled Stevenson-screen environmental pod)
+- Measurement-based power, seismic, and RF validation
+
+---
 
 ## System Architecture
 
-The current architecture is:
-
 ```text
-                    ┌─────────────────────────────┐
-                    │        TerraNode V1         │
-                    │                             │
-                    │        ESP32-C6 MCU         │
-                    │              │              │
-                    │      ┌───────┴────────┐     │
-                    │      │                │     │
-                    │    Sensors          LoRa    │
-                    │      │              868MHz  │
-                    │      │                │     │
-                    │      └───────┬────────┘     │
-                    │              │              │
-                    │       Power Management      │
-                    │              │              │
-                    │        1S2P Li-Ion          │
-                    └─────────────────────────────┘
+                    ┌───────────────────────────────────┐
+                    │           TerraNode V1            │
+                    │                                   │
+                    │   STM32U575 (Cortex-M33 + SMPS)   │
+                    │    Stop 2 · LSE RTC · LPTIM1/3    │
+                    │         FPU + CMSIS-DSP           │
+                    │     ┌──────────┼──────────┐       │
+                    │     │          │          │       │
+                    │   SPI3        I2C2       SPI1     │
+                    │ (+INT1/2)  (Isolated)  (+DIO1/    │
+                    │     │          │         BUSY)    │
+                    │  LIS3DH     BME280      SX1262    │
+                    │ (On-PCB    (External    LoRa      │
+                    │  Seismic)   Env Pod)   868 MHz    │
+                    │     └──────────┼──────────┘       │
+                    │                │                  │
+                    │      Power Management (3.3 V)     │
+                    │                │                  │
+                    │          1S2P Li-Ion              │
+                    └───────────────────────────────────┘
 ```
 
-The main processing MCU and LoRa radio are separate RF domains:
+Key architectural properties (detailed in [`docs/design_decisions.md`](docs/design_decisions.md)):
 
-- **LoRa:** 868 MHz
-- **ESP32-C6 native RF:** 2.4 GHz, used only if Wi-Fi/BLE functionality is required
+- **Zero Unused RF Domains:** Unlike Wi-Fi/BLE SoCs, the STM32U575 carries no idle 2.4 GHz radio; **SX1262 (868 MHz)** is the sole wireless interface.
+- **Deterministic Stop 2 Operation:** STM32U575 achieves **4.30 µA typ** in Stop 2 with LSE RTC and SRAM2 retention (`DS13737`) and wakes in **~20 µs** with full RAM and peripheral state intact (no cold reboot on every wake-up).
+- **Fault-Isolated Buses:** `SPI1` (SX1262), `SPI3` (LIS3DH, Stop 2 LPBAM-capable), and `I2C2` (external environmental pod) are physically separated so outdoor cable faults or moisture on the environmental pod cannot hang the seismic sensor or radio.
 
-The V1 does not depend on the ESP32-C6's 2.4 GHz radio for field telemetry; LoRa is the primary long-range link.
+---
 
-## Sensor Set — V1
+## Sensor & Radio Set — V1
 
-### BME280
+### LIS3DH (Seismic / Vibration Event Sensor — SPI3 + `INT1`/`INT2`)
 
-Measures:
+The LIS3DH is the V1 ultra-low-power 3-axis MEMS accelerometer (`220 µg/√Hz`, ±2 g FS).
 
-- Temperature
-- Relative humidity
-- Atmospheric pressure
+Primary functions (full analysis in [`docs/seismic_architecture.md`](docs/seismic_architecture.md)):
 
-Interface: I²C.
+- **Armed Sleep (MCU in Stop 2):** Runs at **50 Hz Normal Mode (`BW = 25 Hz`, 11 µA)** with internal **0.5 Hz High-Pass Filter** (auto-removes 1 g gravity and arbitrary tilt via `REFERENCE` dummy read), latched **`INT1`** (`16 mg` threshold, `INT1_DURATION = 0`), and **32-level `Stream-to-FIFO`** capturing **0.60 s of pre-trigger waveform** automatically.
+- **Active Verification (MCU woken in ~20 µs):** Drains the 32 pre-trigger samples over 8 MHz SPI3, then switches to **Bypass + 200 Hz High-Resolution 12-bit (`1 mg/LSB`, `BW = 22.2 Hz`, 38 µA)** — avoiding the LIS3DH's 10-bit FIFO truncation trap (`DS Sec 3.6`) — for local Cortex-M33 DSP verification.
+- **Honest Physical Envelope:** The LIS3DH is **not claimed as a scientific seismograph**. Because of its `220 µg/√Hz` noise floor and `16 mg/LSB` hardware `INT1_THS` quantization, V1 reliably targets felt earthquakes from **~MMI IV–V (~30 mg PGA) upward**, while rejecting knocks, door slams, footsteps, wind pole sway, and heavy traffic locally before transmitting over LoRa.
+- **Evaluated Upgrade Candidates:** Datasheets for **LIS2DW12** (90 µg/√Hz), **ADXL362** (1 mg/LSB wake threshold, 512-sample FIFO), and **ADXL355** (22.5 µg/√Hz, 20-bit seismic-grade) are benchmarked in [`docs/seismic_architecture.md`](docs/seismic_architecture.md).
 
-The sensor is sampled periodically and does not need to remain continuously active.
+### BME280 (Environmental — Isolated `I2C2`)
 
-### LIS3DH
+Measures temperature, relative humidity, and atmospheric pressure in **Forced Mode** (~8 ms active conversion, automatically returns to **0.1 µA** sleep).
 
-The LIS3DH is the current V1 low-power accelerometer.
+The `I2C2` environmental driver layer is kept modular so **SHTC3** (already profiled on STM32U575 in `STM32-POWER-PROFILING` for tighter ±0.2 °C / ±2 %RH accuracy) can be compared or paired cleanly.
 
-Primary functions:
+### Semtech SX1262 (LoRa 868 MHz — `SPI1`)
 
-- Wake-on-motion / threshold detection
-- Vibration event detection
-- Low-power acceleration monitoring
-- Event-triggered data capture
+- Internal **DC-DC converter** enabled (**4.6 mA** LoRa 125 kHz RX vs ~10–12 mA on legacy SX1276).
+- **Warm Sleep** retains configuration at **600 nA typ**.
+- EU868 **+14 dBm** operation uses Semtech `Table 13-21` **PA Optimal Settings** (`paDutyCycle = 0x02, hpMax = 0x02`), cutting TX current from **90 mA → 45 mA** (capable of up to +22 dBm / 118 mA where permitted).
+- Driver enforces strict `BUSY` pin handshaking, 863–870 MHz image calibration, and all four silicon errata workarounds (`DS Rev 2.2 Section 15`).
 
-The LIS3DH is **not currently claimed as a scientific seismograph**. Reliable seismic magnitude estimation would require substantially more validation, including sensor noise characterization, mechanical coupling, sampling strategy, calibration and signal analysis.
+### Wind Speed & Rain Gauge (`LPTIM1` & `LPTIM3` in Stop 2)
 
-During development, alternative accelerometers may be compared, for example:
+- **Anemometer (`LPTIM1_IN1` on `PC0`)** and **Tipping-Bucket Rain Gauge (`LPTIM3_IN1` on `PF3`)** are counted asynchronously in hardware while the STM32U575 remains in **Stop 2** (SmartRun Domain), requiring zero CPU wake-ups per reed-switch pulse.
+- **Wind Direction Vane (`ADC1_IN6`)** and **Battery Voltage (`ADC1_IN8`)** are MOSFET power-gated and sampled only during scheduled wakes to eliminate continuous divider leakage.
 
-- ADXL362 for low-power comparison
-- Higher-bandwidth vibration accelerometers as development/reference instruments
+### GP2Y1010AU0F (Optional Optical Smoke/Particle Module)
 
-The decision will be based on measured noise, bandwidth, current consumption and event-detection performance rather than component price alone.
+Retained as an optional, load-switched 5 V expansion module (0.32 ms IRED pulse, sampled at 0.28 ms, 0 nA when gated off) rather than a heater-based MOX gas sensor. Not treated as a standalone fire/toxicity detector; event classification belongs in the gateway/backend.
 
-### GP2Y1010AU0F
+---
 
-The V1 uses an optical particle/smoke sensor instead of a continuously powered MOX gas sensor.
+## Low-Power Firmware Architecture
 
-The reason is the power budget. MOX sensors such as SGP30/BME680 require heater operation and are less attractive for a long-autonomy ULP node.
-
-The GP2Y1010AU0F is intended for:
-
-- Local smoke/particle event detection
-- Particle-event logging
-- Experimental correlation with environmental measurements
-
-It is **not** treated as a universal fire detector or toxicity detector.
-
-Distinguishing events such as smoke versus agricultural spray is considered a future classification problem using multiple measurements and temporal behaviour.
-
-### Wind Speed
-
-The anemometer provides pulses, typically through a reed switch.
-
-The node should not rely on a short instantaneous sample. Pulses need to be accumulated while the main processing system is sleeping.
-
-The ESP32-C6 LP domain is therefore an important part of the architecture. ESP-IDF provides an LP-core GPIO pulse-counter example specifically demonstrating pulse counting while the main CPU is in deep sleep. citeturn0search5
-
-The firmware can use the accumulated count to calculate average wind behaviour over a measurement interval and may also record a gust-related metric.
-
-### Wind Direction
-
-The wind vane provides an analogue voltage through a resistor network.
-
-The divider will be power-gated and measured only when required, reducing continuous leakage.
-
-The voltage-to-direction mapping will be calibrated for the actual vane used.
-
-### Rain Gauge
-
-The rain gauge produces pulses from a tipping-bucket/reed-switch mechanism.
-
-The pulse counter must continue operating while the main CPU sleeps so that tips are not missed between scheduled wake-ups.
-
-At the end of a measurement interval the main CPU reads the accumulated count, converts it to rainfall and resets/updates the counter.
-
-## Low-Power Architecture
-
-The basic firmware cycle is:
+Firmware is developed in **C (STM32CubeIDE / GCC, STM32Cube FW_U5 HAL + LL + ARM CMSIS-DSP)**, building directly on the STM32U575 low-power methodology validated in `STM32-POWER-PROFILING`:
 
 ```text
-WAKE
-  ↓
-CHECK WAKE REASON
-  ↓
-INITIALIZE REQUIRED HARDWARE
-  ↓
-READ ENVIRONMENTAL SENSORS
-  ↓
-READ WIND / RAIN COUNTERS
-  ↓
-PROCESS / VALIDATE DATA
-  ↓
-BUILD TELEMETRY PACKET
-  ↓
-LORA TX
-  ↓
-OPTIONAL RX WINDOW
-  ↓
-STORE REQUIRED STATE
-  ↓
-POWER DOWN
-  ↓
-SLEEP
+STOP 2 ARMED SLEEP (SMPS, LSE RTC, LPTIM1/3 ON, LIS3DH 50 Hz Stream-to-FIFO, SX1262 600 nA)
+  │
+  ├──► [EXTI14: LIS3DH INT1] ──► Drain 32-pt Pre-Trigger FIFO (SPI3)
+  │                              ──► Switch to 200 Hz 12-bit HR Bypass Capture
+  │                              ──► Cortex-M33 DSP: Butterworth BP (0.7-12 Hz)
+  │                                  + Frozen-LTA STA/LTA + 512-pt RFFT + Duration + Ia
+  │                              ──► If Confirmed: Priority SX1262 Seismic Packet TX
+  │                              ──► Re-arm LIS3DH Stream-to-FIFO → STOP 2
+  │
+  └──► [RTC Wake-Up Timer]   ──► Run @ MSIS 16 MHz Range 4 (~312 µA, no PLL lock)
+                                 ──► BME280 Forced Read (I2C2)
+                                 ──► Read LPTIM1 (Wind) & LPTIM3 (Rain) Counters
+                                 ──► Gated VBAT / Wind Vane ADC Read
+                                 ──► Build Versioned Binary Packet + CRC-16
+                                 ──► SX1262 TX (+14 dBm Optimal) + Optional RX Window
+                                 ──► SX1262 Warm Sleep → STOP 2
 ```
 
-The ESP32-C6 LP domain can remain responsible for low-power background tasks such as pulse counting while the main CPU is sleeping.
+Important firmware reliability features:
 
-The exact sleep mode, GPIO mapping, wake sources and timing will be validated on hardware.
+- Stop 2 with internal SMPS, unused SRAM power-down, unused GPIOs parked in Analog mode, `DBGMCU` disabled in Stop
+- Independent Watchdog (`IWDG`) & sensor timeout/retry fault isolation (a failed external pod sensor never halts seismic monitoring or LoRa telemetry)
+- Versioned binary packets with sequence numbers and CRC-16/CCITT
+- Dedicated PPK2 / Logic Analyzer digital marker GPIOs (`LA_ACTIVE`, `LA_SEISMIC`, `LA_LORA`, `LA_ENV`) for phase-exact energy profiling
 
-## Power Management
+---
 
-The V1 power architecture is based on minimizing both active consumption and leakage.
+## Power Management & PPK2 Validation
 
-Candidate/current concepts include:
+Theoretical datasheet-derived armed sleep baseline (`25 °C`, 3.3 V):
 
-- 1S2P 18650 Li-Ion battery
-- Low-quiescent-current LDO
-- Switched sensor power rails
-- MOSFET-gated voltage dividers
-- Battery voltage monitoring
-- Local decoupling and bulk capacitance
-- Appropriate protection and filtering
+- `STM32U575` Stop 2 + LSE RTC + SRAM2: **~4.3–8.2 µA**
+- `LIS3DH` 50 Hz Normal Mode (Stream-to-FIFO armed): **~11 µA**
+- `SX1262` Warm Sleep: **~0.6 µA**
+- `BME280` Sleep: **~0.1 µA**
+- Regulator quiescent current: **~1–3 µA**
+- **Combined datasheet baseline:** **~19–23 µA** (theoretical average including 15-min SF9 LoRa TX + optional RX + seismic checks ≈ **~40 µA**, vs. the **~490 µA** theoretical 18-month ceiling on 6500 mAh).
 
-Voltage dividers are treated as potential continuous loads and will be power-gated where useful.
+The **Nordic Power Profiler Kit II (PPK2)** connected via **NUCLEO-U575ZI-Q `JP5` (`IDD`)** and external sensor rails is the primary validation instrument. Every state (Stop 2, LIS3DH armed, LIS3DH 200 Hz active, BME280 forced, SX1262 TX/RX, complete cycle, fault retries) will be measured independently in Phase 3 to replace all theoretical estimates with empirical charge-per-cycle data.
 
-The theoretical average-current limits for a 6500 mAh battery are approximately:
+---
 
-- 12 months: ~0.74 mA average
-- 18 months: ~0.49 mA average
+## Mechanical & PCB Design Philosophy
 
-These are theoretical limits, not usable design targets. The real budget must include leakage, regulator consumption, sensor duty cycle, LoRa transmissions, battery losses, temperature, aging and self-discharge.
+### Physical Separation (Two-Unit Outdoor Concept)
+- **Central Enclosure:** Main PCB (`STM32U575` + `SX1262` + `LIS3DH` + battery + power management), bolted rigidly to a solid baseplate/anchor for faithful seismic coupling.
+- **External Sensor Pod:** Ventilated, radiation-shielded 3D-printed Stevenson screen housing the `BME280` (and optional optical particle sensor), decoupled mechanically via flexible cable so wind buffeting does not couple into the accelerometer.
 
-## Power Measurement
+### PCB Layout Priorities (Phase 4 — KiCad)
+- **Digital vs. RF Routing:** No blanket length-matching or serpentine traces on ordinary SPI/I²C/GPIO buses; treat the **SX1262 868 MHz RF path** strictly as a controlled **50 Ω** transmission line per Semtech `AN1200.40` with unbroken ground reference, antenna keep-out, and compact `DCC_SW`/`VREG` switching loop.
+- **Tight Current Loops:** Minimize loop area around the STM32U575 SMPS inductor (`VLX`/`VDDSMPS`), main 3.3 V regulator decoupling, SX1262 PA supply bulk capacitance (for 45–118 mA TX bursts), and ESD protection on external pod/weather ports.
 
-The **Nordic Power Profiler Kit II (PPK2)** is the primary development tool for power profiling.
-
-It supports external custom hardware and can measure from the sub-µA range to 1 A, with high-speed current profiling up to 100 kS/s.
-
-The following profiles will be measured separately:
-
-- Deep sleep
-- LP-domain operation
-- Wake-up
-- BME280 measurement
-- GP2Y1010AU0F measurement pulse
-- LIS3DH monitoring
-- Wind/rain pulse monitoring
-- LoRa TX
-- LoRa RX
-- Complete measurement/transmission cycle
-- Sensor retry/fault cases
-
-The goal is to calculate actual charge per cycle and average current rather than estimating battery life from individual datasheet numbers.
-
-## Seismic / Vibration Noise Strategy
-
-Noise is treated as both an electrical/sensor problem and a mechanical/environmental problem.
-
-### Electronic/sensor noise
-
-The development measurements will examine:
-
-- Sensor noise floor
-- Noise density
-- RMS noise
-- Peak-to-peak noise
-- Sampling behaviour
-- Bandwidth
-- Power consumption
-
-### Mechanical/environmental noise
-
-Potential sources include:
-
-- Wind
-- Rain
-- Human movement
-- Nearby machinery
-- Enclosure resonance
-- Cable movement
-- Mechanical mounting
-- Ground/environmental vibration
-
-Testing will progress from:
-
-1. Sensor on the bench
-2. Sensor mounted on prototype
-3. Sensor mounted in the enclosure
-4. Final mechanical mounting
-5. Outdoor measurements
-6. Controlled vibration tests
-
-Raw data can be analysed using RMS, FFT/PSD and event statistics.
-
-FFT does not need to run continuously on the field node. It can be performed during development or in the gateway/backend.
-
-## Smoke / Environmental Event Philosophy
-
-The node should primarily measure and report data.
-
-More complex interpretation belongs in the gateway/backend:
-
-- Event classification
-- Fire confidence
-- Smoke versus spray classification
-- Multi-node correlation
-- Advanced seismic analysis
-- Long-term anomaly detection
-
-The node should not make unsupported claims from a single sensor.
-
-## LoRa Telemetry
-
-The field link uses **LoRa at 868 MHz**.
-
-The existing LILYGO LoRa32 boards can be used for the initial point-to-point prototype.
-
-The final PCB may use an ESP32-C6 module plus a suitable external LoRa transceiver/module.
-
-The following parameters will be selected and validated experimentally:
-
-- Spreading factor
-- Bandwidth
-- Coding rate
-- TX power
-- Packet interval
-- Antenna configuration
-
-No fixed range claim will be made until real range and packet-loss measurements exist.
-
-## Telemetry Packet
-
-The packet is intended to remain compact and versioned.
-
-Possible fields include:
-
-- Protocol version
-- Node ID
-- Sequence number
-- Timestamp/time delta
-- Temperature
-- Humidity
-- Pressure
-- Particle/smoke measurement
-- Wind speed
-- Wind direction
-- Rainfall
-- Battery voltage
-- Event flags
-- Error/status flags
-- Seismic event summary
-- CRC
-
-Sequence numbers allow packet loss to be identified. Protocol versioning allows future firmware changes without silently breaking the receiver.
-
-## Firmware Architecture
-
-Firmware development is planned in C++ using ESP-IDF/PlatformIO.
-
-The state-machine structure will follow concepts such as:
-
-```text
-BOOT
-WAKE_REASON
-INIT_POWER
-INIT_SENSORS
-READ_ENVIRONMENT
-READ_WIND_RAIN_COUNTERS
-CHECK_SEISMIC_EVENT
-PROCESS_DATA
-BUILD_PACKET
-LORA_TX
-LORA_RX
-STORE_STATE
-FAULT_RECOVERY
-SLEEP
-```
-
-Important firmware features:
-
-- Deep sleep
-- RTC-based wake-up
-- LP-domain background tasks
-- Hardware interrupt wake-up
-- Sensor power gating
-- LoRa telemetry
-- Packet sequencing
-- CRC/status validation
-- Watchdog
-- Sensor timeout/retry
-- Fault recovery
-- Configurable measurement interval
-
-A failed sensor should not normally stop the entire node.
-
-## Mechanical Architecture
-
-The system is divided into two physical functions.
-
-### Central enclosure
-
-Contains:
-
-- Main PCB
-- ESP32-C6
-- LoRa interface
-- Battery
-- Power management
-- Seismic/vibration sensing interface
-
-The seismic sensor requires a mechanically stable mounting arrangement.
-
-### External sensor pod
-
-Contains the environmental/smoke sensing hardware and should provide:
-
-- Airflow
-- Solar/radiation protection
-- Rain protection
-- Serviceability
-
-A Stevenson-screen-inspired 3D-printed structure can be used for atmospheric sensing.
-
-The atmospheric sensor placement and seismic sensor placement are intentionally different because their mechanical requirements are different.
-
-## PCB Design Philosophy
-
-The PCB will be designed to be compact, practical and easy to validate.
-
-The design priorities are:
-
-- Short current loops
-- Local decoupling
-- Short connections between ICs and their support components
-- Solid and low-impedance ground
-- Clear power domains
-- Separation of noisy/high-current areas from sensitive measurements
-- Clean RF section
-- Test points for validation
-- Easy probing during bring-up
-
-### Important distinction: digital routing vs RF routing
-
-The board does **not** require blanket signal-length matching for ordinary low-speed I²C/GPIO/SPI connections.
-
-The critical exception is the RF path.
-
-For the ESP32-C6 RF section, Espressif specifies controlled **50 Ω RF impedance**, an appropriate matching network close to the RF device and a properly designed antenna interface. RF routing should be short, consistent and isolated from other high-frequency signals. citeturn0search0turn0search1
-
-For an external 868 MHz LoRa module, the exact RF layout must follow that module/transceiver's reference design.
-
-Therefore:
-
-- No unnecessary length matching on normal sensor buses
-- No unnecessary serpentine traces
-- Keep digital connections short and clean
-- Keep RF routing as a dedicated transmission-line problem
-- Maintain the required RF impedance
-- Respect antenna keep-out
-- Keep noisy clocks/UART/USB away from the antenna
-- Place RF matching components according to the selected RF reference design
-
-The board can be made compact, but the antenna and RF section must not be compressed blindly just to reduce PCB area.
-
-## Current-Loop / Noise Strategy
-
-Small current loops are particularly important around:
-
-- LDO input/output capacitors
-- Any switching regulator
-- LoRa supply path
-- ESP32 supply decoupling
-- high-current transient paths
-
-The goal is to minimize loop area and parasitic inductance where current changes quickly.
-
-At the same time, "put everything as close together as possible" is not a universal rule.
-
-Examples:
-
-- BME280 should be kept away from heat sources such as the ESP32/regulator where practical.
-- Smoke/particle sensing needs suitable airflow and mechanical placement.
-- The LoRa antenna needs physical clearance.
-- The seismic sensor needs mechanically appropriate mounting.
-- Sensitive analogue paths should not be routed through noisy power/RF regions.
-
-Compactness is a goal, but correct physical separation is sometimes more important.
+---
 
 ## Prototype Hardware
 
-Existing development hardware will be used wherever possible.
+- **NUCLEO-U575ZI-Q** (`STM32U575ZIT6Q`, LQFP144 with internal SMPS, LSE 32.768 kHz crystal, `JP5` `IDD` header)
+- **Semtech SX1262** 868 MHz LoRa transceiver modules (2× for P2P node ↔ gateway testing)
+- **LIS3DH** breakout module (4-wire SPI + `INT1`/`INT2`)
+- **BME280** module (plus **SHTC3** for bench comparison)
+- **Nordic PPK2**, logic analyzer, oscilloscope, bench power supply
 
-Primary prototype resources include:
-
-- 2× LILYGO TTGO LoRa32 V2.1_1.6
-- ESP32 development boards
-- BME280 module
-- LIS3DH module
-- existing sensor/component kits
-- prototype PCBs/breadboards
-- logic analyzer
-- oscilloscope
-- PPK2
-- laboratory power supply when required
+---
 
 ## Development Sequence
 
-### Phase 1 — Architecture
+- **Phase 1 — Architecture & Datasheet Review *(Current — Complete for Core Review)*:** Freeze STM32U575 + SX1262 architecture, collect & audit official datasheets/errata, define pinout/power domains/telemetry packet, build & verify seismic DSP simulation.
+- **Phase 2 — Bench Firmware Bring-Up (STM32CubeIDE):** Bring up `LIS3DH` 4-wire SPI + HPF + `Stream-to-FIFO` + `EXTI14` Stop 2 wake-up; bring up `SX1262` P2P 868 MHz link with DC-DC & errata fixes; port `BME280` Forced Mode; integrate `LPTIM1/LPTIM3` pulse counters and CMSIS-DSP seismic classifier.
+- **Phase 3 — Measurement & Characterization:** PPK2 per-state current profiling, LIS3DH noise floor & shaker/knock/footstep capture tests, LoRa range & PER field tests, fault injection & watchdog recovery tests.
+- **Phase 4 — Custom KiCad Schematic & PCB:** Downsize to `STM32U575RIT6Q/CIT6Q`, SX1262 RF layout (`AN1200.40`), rigid seismic mounting footprint (optionally dual-footprint with V2 `ADXL355` / `LIS2DW12`), load-switched external rails, test points, DRC, BOM/Gerbers.
+- **Phase 5 — PCB Bring-Up:** Rail verification, SWD bring-up, sensor/RF validation, PPK2 full-board profiling.
+- **Phase 6 — Mechanical Integration:** Weatherproof ASA enclosure, rigid seismic baseplate, Stevenson-screen pod, SMA bulkhead, cable glands.
+- **Phase 7 — Field Validation:** Multi-week outdoor power, LoRa reliability, weather/wind noise floor logging, false-alarm rate validation.
 
-- Freeze V1 sensor set
-- Define power domains
-- Define interfaces
-- Define telemetry packet
-- Define wake/sleep strategy
-- Review datasheets
-
-### Phase 2 — Bench Proof of Concept
-
-- ESP32-C6 firmware foundation
-- LoRa point-to-point link
-- BME280
-- LIS3DH
-- GP2Y1010AU0F
-- Wind/rain pulse counting
-- Wind direction ADC
-- Basic battery measurement
-
-### Phase 3 — Measurement
-
-- PPK2 power profiling
-- Sensor current comparison
-- Seismic noise characterization
-- LoRa range/packet-loss tests
-- Fault/recovery tests
-
-### Phase 4 — Schematic and PCB
-
-- KiCad schematic
-- Component selection
-- Datasheet review
-- Power tree
-- RF section
-- PCB layout
-- DRC
-- BOM/CPL/Gerbers
-
-### Phase 5 — PCB Bring-up
-
-- Power rails
-- Programming/debug
-- MCU
-- Sensors
-- LoRa
-- Test points
-- Current profiling
-
-### Phase 6 — Mechanical Integration
-
-- 3D-printed enclosure
-- Sensor pod
-- Seismic mounting
-- Cable glands/connectors
-- Environmental protection
-
-### Phase 7 — Field Validation
-
-- Long-duration power measurements
-- LoRa range testing
-- Outdoor sensor testing
-- Weather/noise characterization
-- Reliability testing
-
-## Engineering Validation
-
-Every important claim should eventually have evidence.
-
-Examples:
-
-| Claim | Required evidence |
-|---|---|
-| Low power | PPK2 current profile |
-| 12–18 month target | Measured average current + battery model |
-| LoRa range | Range/packet-loss test |
-| Seismic event detection | Controlled vibration + outdoor noise data |
-| Low sensor noise | Raw acceleration/noise measurements |
-| Outdoor enclosure | Environmental/mechanical testing |
-| Reliable sensor recovery | Fault injection/recovery tests |
+---
 
 ## What V1 Does Not Claim
 
-Until validated, the project will not claim:
+Until measured and documented in `measurements/`, TerraNode-ULP V1 will **not** claim:
 
-- 12–18 months of guaranteed battery life
+- Guaranteed 12–18 months battery life
 - Certified IP68 protection
-- Scientific-grade seismograph performance
-- Accurate earthquake magnitude estimation
-- Universal fire detection
-- Toxic-gas detection from the particle sensor
-- Guaranteed long-range LoRa performance
-- Zero-noise operation
+- Scientific-grade broadband seismograph performance or Richter/moment magnitude estimation
+- Detection of unfelt micro-earthquakes below LIS3DH's 16 mg hardware wake-up threshold (MMI I–III)
+- Universal fire or toxic-gas detection
+- Unmeasured LoRa range claims
 
-The documentation will use terms such as **design target**, **experimental prototype**, **measured**, **validated**, **event detector** and **IP68-targeted** according to the actual evidence.
-
-## Future Development
-
-Possible V2/future directions:
-
-- Solar-assisted autonomous operation
-- Advanced seismic signal processing
-- Multi-node seismic network
-- Time synchronization and localization
-- Additional environmental sensing
-- VOC/MOX sensing in a higher-power platform
-- GNSS
-- Local data storage
-- Expanded weather-station functions
-- Autonomous UAV deployment
-- TerraNode as a UAV-deployed sensor payload
-
-These are not V1 requirements.
+---
 
 ## Repository Structure
 
@@ -586,42 +210,35 @@ These are not V1 requirements.
 TerraNode-ULP/
 ├── README.md
 ├── LICENSE
-├── .gitignore
 ├── hardware/
 │   ├── architecture/
+│   │   └── system_architecture.md     # STM32U575 + SX1262 block diagram, pinout, power budget, protocol
+│   ├── datasheets/
+│   │   ├── DATASHEET_INDEX.md         # Master spec & silicon errata checklist
+│   │   ├── *.pdf                      # Official STM32U575, NUCLEO, SX1262, LIS3DH, AN3308, BME280, GP2Y1010
+│   │   └── candidates/*.pdf           # Benchmark datasheets: SHTC3, LIS2DW12, ADXL362, ADXL355
 │   ├── schematics/
 │   ├── pcb/
-│   ├── bom/
-│   └── datasheets/
+│   └── bom/
 ├── firmware/
-│   ├── node/
+│   ├── node/                          # STM32CubeIDE C firmware (Phase 2)
 │   └── gateway/
 ├── docs/
-│   ├── development_log.md
-│   ├── design_decisions.md
-│   ├── testing.md
-│   ├── deployment.md
+│   ├── design_decisions.md            # Formal Architecture Decision Records (ADR-001 to ADR-006)
+│   ├── seismic_architecture.md        # Deep-dive LIS3DH + Cortex-M33 seismic detection spec
+│   ├── development_log.md             # Chronological engineering log
 │   └── media/
 ├── measurements/
 │   ├── power/
 │   ├── lora/
 │   └── sensors/
 └── tests/
-    ├── hardware/
-    ├── firmware/
-    └── system/
+    └── seismic_sim/
+        └── seismic_detector_sim.py    # Physics-based LIS3DH + DSP verification harness (500-trial MC)
 ```
-
-## Development Status
-
-**Current stage: Architecture definition and early prototype preparation**
-
-The immediate goal is to have a coherent technical architecture and preliminary component selection before implementation begins.
-
-The next engineering step is detailed datasheet review for each selected component, followed by prototype measurements and power profiling.
 
 ---
 
-**Status:** Work in progress  
-**Platform:** ESP32-C6 · LoRa 868 MHz · C++ · ESP-IDF · KiCad  
-**Focus:** Ultra-low-power embedded sensing, telemetry and field validation
+**Status:** Phase 1 Architecture & Seismic Specification Ready for Review → Preparing Phase 2 STM32CubeIDE Bench Bring-Up  
+**Platform:** STM32U575 (Cortex-M33) · Semtech SX1262 (868 MHz LoRa) · LIS3DH (SPI + Interrupts) · BME280 (I²C) · C / STM32CubeIDE · KiCad  
+**Focus:** Ultra-low-power embedded sensing, interrupt-driven seismic detection, and PPK2-validated engineering
