@@ -13,15 +13,17 @@ TerraNode-ULP V1 is a battery-powered outdoor monitoring node built around four 
 
 ---
 
-## Engineering Documentation
+## Engineering Documentation & Simulations
 
 | Document | Contents |
 |---|---|
-| [`hardware/architecture/system_architecture.md`](hardware/architecture/system_architecture.md) | Block diagram, NUCLEO-U575ZI-Q pinout, 3.3 V power states, SX1262 EU868 config, binary telemetry packet |
-| [`docs/seismic_architecture.md`](docs/seismic_architecture.md) | Deep dive into earthquake physics, LIS3DH datasheet pitfalls, exact register sequences, Cortex-M33 DSP classifier & 500-trial simulation results |
+| [`docs/architecture/system_architecture.md`](docs/architecture/system_architecture.md) | Block diagram, NUCLEO-U575ZI-Q pinout, 3.3 V power states, SX1262 EU868 config, binary telemetry packet |
+| [`docs/architecture/seismic_architecture.md`](docs/architecture/seismic_architecture.md) | Deep dive into earthquake physics, LIS3DH datasheet pitfalls, exact register sequences, Cortex-M33 DSP classifier & 500-trial simulation results |
+| [`docs/architecture/time_sync_architecture.md`](docs/architecture/time_sync_architecture.md) | Gateway RX1-window time sync, LoRa air-time compensation, and STM32U575 `RTC_CALR` drift calibration |
 | [`docs/design_decisions.md`](docs/design_decisions.md) | Concise Architecture Decision Records (`ADR-001` to `ADR-005`) |
-| [`hardware/datasheets/DATASHEET_INDEX.md`](hardware/datasheets/DATASHEET_INDEX.md) | Index of official PDFs (`STM32U575`, `NUCLEO-U575ZI-Q`, `SX1262`, `LIS3DH`+`AN3308`, `BME280`) and silicon errata checklist |
-| [`tests/seismic_sim/seismic_detector_sim.py`](tests/seismic_sim/seismic_detector_sim.py) | Physics-based LIS3DH + Cortex-M33 seismic detection simulator (10 scenarios, 500 Monte Carlo trials) |
+| [`docs/datasheets/DATASHEET_INDEX.md`](docs/datasheets/DATASHEET_INDEX.md) | Index of official PDFs (`STM32U575`, `NUCLEO-U575ZI-Q`, `SX1262`, `LIS3DH`+`AN3308`, `BME280`) and silicon errata checklist |
+| [`measurements/simulations/power/theoretical_power_budget.md`](measurements/simulations/power/theoretical_power_budget.md) | Detailed datasheet power budget, interval & SF sweeps, battery autonomy range ([`power_budget_calc.py`](measurements/simulations/power/power_budget_calc.py)) |
+| [`measurements/simulations/seismic/seismic_detector_sim.py`](measurements/simulations/seismic/seismic_detector_sim.py) | Physics-based LIS3DH + Cortex-M33 seismic detection simulator (10 scenarios, 500 Monte Carlo trials) |
 | [`docs/development_log.md`](docs/development_log.md) | Chronological engineering log |
 
 ---
